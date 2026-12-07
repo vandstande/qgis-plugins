@@ -36,6 +36,7 @@ from qgis.core import (
     QgsFillSymbol,
     QgsUnitTypes,
 )
+from .elementtjek import find_problemer
 from .compat import GEOM_POINT, GEOM_POLYGON, RENDER_MM, VFW_NO_ERROR, VFW_OVERWRITE_FILE, VFW_OVERWRITE_LAYER, WKB_POINT, WKB_POLYGON, felttype
 
 
@@ -668,6 +669,7 @@ class TimFlowDialog(QDialog):
         # men kun for de punktlag der har fluebenet markeret i lagpanelet.
         checked_layers = self._get_checked_layer_names()
         element_blocks = []
+        tjek_elementer = []  # (lagnavn, koordinater) til tjek af overlap
         for tname in self._list_gpkg_tables():
             if tname == "Reference" or tname == model_table:
                 continue
@@ -718,6 +720,7 @@ class TimFlowDialog(QDialog):
             if not coords:
                 continue
 
+            tjek_elementer.append((tname, coords))
             varname = self._sanitize_varname(tname)
             coord_lines = "\n".join([f"    ({x}, {y})," for x, y in coords])
             kote_list = ", ".join([str(k) for k in kotes])
@@ -727,6 +730,18 @@ class TimFlowDialog(QDialog):
                 f'{varname}_ml = tfs.RiverString(ml, xy={varname}, hls={varname}_kote, layers=0, name="{tname}")\n'
             )
             element_blocks.append(block)
+
+        # Elementer, der ligger oven i hinanden, giver et singulært
+        # ligningssystem ("Singular matrix") - stop her med en klar besked.
+        problemer = find_problemer(tjek_elementer)
+        if problemer:
+            QMessageBox.critical(
+                self,
+                "Modellen kan ikke beregnes",
+                "Nogle af elementerne ligger oven i hinanden, og så kan modellen ikke løses:\n\n"
+                + "\n\n".join("• " + p for p in problemer),
+            )
+            return
 
         elements_code = textwrap.indent("\n".join(element_blocks), "    ")
 
