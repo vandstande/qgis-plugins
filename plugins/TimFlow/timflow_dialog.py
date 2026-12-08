@@ -37,6 +37,7 @@ from qgis.core import (
     QgsUnitTypes,
 )
 from .elementtjek import find_problemer
+from .vandstand_dialog import VandstandDialog, saet_kote_label
 from .compat import GEOM_POINT, GEOM_POLYGON, RENDER_MM, VFW_NO_ERROR, VFW_OVERWRITE_FILE, VFW_OVERWRITE_LAYER, WKB_POINT, WKB_POLYGON, felttype
 
 
@@ -269,7 +270,8 @@ class TimFlowDialog(QDialog):
 
     def _list_gpkg_tables(self):
         conn = QgsProviderRegistry.instance().providerMetadata("ogr").createConnection(self.gpkg_path, {})
-        return [t.tableName() for t in conn.tables()]
+        # 'layer_styles' er QGIS' tabel med gemte lagstile (fx labels) - ikke et lag
+        return [t.tableName() for t in conn.tables() if t.tableName().lower() != "layer_styles"]
 
     def _load_layer(self, layer_name):
         vl = QgsVectorLayer(f"{self.gpkg_path}|layername={layer_name}", layer_name, "ogr")
@@ -481,10 +483,12 @@ class TimFlowDialog(QDialog):
             QMessageBox.critical(self, "Fejl", "Der er ingen geopackage valgt. Opret en ny model, eller rediger en eksisterende, først.")
             return
 
-        name, ok = QInputDialog.getText(self, "Nyt vandstandslag", "Navn på laget:")
-        if not ok or not name.strip():
+        dlg = VandstandDialog(self)
+        if not dlg.exec():
             return
-        layer_name = name.strip()
+        layer_name, tilfoej_label = dlg.values()
+        if not layer_name:
+            return
 
         if layer_name in self._list_gpkg_tables():
             QMessageBox.critical(self, "Fejl", f"Der findes allerede et lag med navnet '{layer_name}' i geopackagen.")
@@ -512,10 +516,20 @@ class TimFlowDialog(QDialog):
             self._get_or_create_group()
 
         vl = self._load_layer(layer_name)
+        if tilfoej_label:
+            saet_kote_label(vl)
+            # Gem stilen i geopackagen som standard, så labelen også er der,
+            # når modellen åbnes igen med 'Rediger model'
+            try:
+                vl.saveStyleToDatabase(layer_name, "TimFlow: label med kote", True, "")
+            except Exception:
+                pass
         QgsProject.instance().addMapLayer(vl, False)
         self.group.addLayer(vl)
 
-        self._refresh_status(f"Vandstandslag '{layer_name}' tilføjet.")
+        self._refresh_status(
+            f"Vandstandslag '{layer_name}' tilføjet" + (" med label." if tilfoej_label else ".")
+        )
 
     # ------------------------------------------------------------------
     # Slet vandstand
