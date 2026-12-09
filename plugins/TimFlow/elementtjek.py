@@ -25,14 +25,20 @@ def find_problemer(elementer):
 
     # 1) Segmenter med længden 0 (to ens punkter efter hinanden)
     for navn, coords in elementer:
-        for i in range(len(coords) - 1):
-            if _noegle(*coords[i]) == _noegle(*coords[i + 1]):
-                x, y = coords[i]
-                fejl.append(
-                    f"Laget '{navn}' har to punkter efter hinanden på samme sted "
-                    f"(ca. {x:.2f}, {y:.2f}). Slet det ene punkt."
-                )
-                break
+        steder = [coords[i] for i in range(len(coords) - 1)
+                  if _noegle(*coords[i]) == _noegle(*coords[i + 1])]
+        if len(steder) == 1:
+            x, y = steder[0]
+            fejl.append(
+                f"Laget '{navn}' har to punkter efter hinanden på samme sted "
+                f"(ca. {x:.2f}, {y:.2f}). Slet det ene punkt."
+            )
+        elif steder:
+            liste = "; ".join(f"({x:.2f}, {y:.2f})" for x, y in steder)
+            fejl.append(
+                f"Laget '{navn}' har {len(steder)} steder, hvor to punkter ligger "
+                f"efter hinanden på samme sted: {liste}. Slet det ene punkt hvert sted."
+            )
 
     # 2) Segmenter, der går igen i flere elementer (eller to gange i samme)
     ejere = {}  # segment -> liste af elementnavne
