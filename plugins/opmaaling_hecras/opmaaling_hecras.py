@@ -35,6 +35,7 @@ from . import geometri as geo
 PLUGIN_NAVN = "Opmaaling HECRAS"
 STARTKODE = "12PROFILSTARTV"
 SLUTKODE = "14PROFILSLUT"
+PROFILKODE = "13Profilpkt"
 DEL1_FAERDIG = "Fortsæt først i Del 2, når tværprofilerne har været eksporteret fra HEC-RAS"
 RS_FELTNAVNE = ["RS", "RiverStation", "RiverStati", "River_Stat", "RiverSta", "River_Sta",
                 "Station", "XS_ID", "ProfileM"]
@@ -250,10 +251,12 @@ class OpmaalingDialog(QDialog):
         self.cb_kode_felt = QgsFieldComboBox()
         self.le_start = QLineEdit(STARTKODE)
         self.le_slut = QLineEdit(SLUTKODE)
+        self.le_profil = QLineEdit(PROFILKODE)
         form.addRow("Opmålingspunkter:", self.cb_pkt)
         form.addRow("    Felt 'KODE':", self.cb_kode_felt)
         form.addRow("    Startkode (venstre):", self.le_start)
         form.addRow("    Slutkode (højre):", self.le_slut)
+        form.addRow("    Profilpunktkode:", self.le_profil)
         v1.addWidget(grp_in)
 
         grp_ud = QGroupBox("Gem lag (tomt felt = midlertidigt lag)")
@@ -267,7 +270,8 @@ class OpmaalingDialog(QDialog):
         form2.addRow("Hecrasopmaaling:", self.fw_pkt)
         v1.addWidget(grp_ud)
 
-        info = QLabel("Tværprofiler går fra startkode til næste slutkode i tabellen.\n"
+        info = QLabel("Tværprofiler går fra startkode til næste slutkode i tabellen. "
+                      "Mellem start og slut medtages kun punkter med profilpunktkoden.\n"
                       "Lagene skal ligge i et projiceret koordinatsystem (meter).")
         info.setWordWrap(True)
         v1.addWidget(info)
@@ -409,8 +413,12 @@ class OpmaalingHecras:
             return
         startkode = d.le_start.text().strip()
         slutkode = d.le_slut.text().strip()
+        profilkode = d.le_profil.text().strip()
         if not startkode or not slutkode:
             self._fejl("Angiv både start- og slutkode.")
+            return
+        if not profilkode:
+            self._fejl("Angiv koden for profilpunkter (fx %s)." % PROFILKODE)
             return
         crs = pkt_lag.crs()
         if crs.isGeographic():
@@ -424,7 +432,7 @@ class OpmaalingHecras:
         QApplication.setOverrideCursor(_ventecursor())
         try:
             resultat = self._beregn(river_lag, pkt_lag, river_felt, reach_felt,
-                                    kode_felt, startkode, slutkode)
+                                    kode_felt, startkode, slutkode, profilkode)
         except Exception as e:  # vis fejlen i stedet for at crashe
             QApplication.restoreOverrideCursor()
             import traceback
@@ -680,7 +688,7 @@ class OpmaalingHecras:
 
     # -----------------------------------------------------------------
     def _beregn(self, river_lag, pkt_lag, river_felt, reach_felt,
-                kode_felt, startkode, slutkode):
+                kode_felt, startkode, slutkode, profilkode):
         advarsler = []
         crs = pkt_lag.crs()
         projekt = QgsProject.instance()
@@ -771,6 +779,7 @@ class OpmaalingHecras:
                 "nr": nr, "A": A, "B": B, "ci": ci, "s": s, "krydser": krydser,
                 "river": c["river"], "reach": c["reach"],
                 "start_id": pkt_feats[i].id(), "slut_id": pkt_feats[j].id(),
+                "i": i, "j": j,
             })
 
         # HEC-RAS river station: afstand fra nedstrøms ende (linjens slut)
@@ -847,15 +856,36 @@ class OpmaalingHecras:
         hec_lag.dataProvider().addAttributes(hf.toList())
         hec_lag.updateFields()
 
+        # Hvert tværprofil får sit start- og slutpunkt og de punkter, der
+        # ligger mellem dem i tabellen og har profilpunktkoden. Andre koder
+        # mellem start og slut (fx træer, hegn) og punkter uden for et
+        # tværprofil medtages ikke.
+        pk = geo._kode(profilkode)
+        valgte = []      # (feature, profil)
+        anden_kode = 0
+        brugt = set()
+        for p in profiler:
+            for k in range(p["i"], p["j"] + 1):
+                f = pkt_feats[k]
+                if k in (p["i"], p["j"]) or geo._kode(f[kode_felt]) == pk:
+                    valgte.append((f, p))
+                    brugt.add(k)
+                else:
+                    anden_kode += 1
+        uden_for = len(pkt_feats) - len(brugt) - anden_kode
+        if anden_kode:
+            advarsler.append("%d punkt(er) mellem start og slut havde en anden kode end '%s' "
+                             "og er ikke medtaget i Hecrasopmaaling" % (anden_kode, profilkode))
+        if uden_for > 0:
+            advarsler.append("%d punkt(er) ligger ikke mellem en start- og slutkode "
+                             "og er ikke medtaget i Hecrasopmaaling" % uden_for)
+        if not any(geo._kode(f[kode_felt]) == pk for f, _ in valgte):
+            advarsler.append("Ingen punkter havde profilpunktkoden '%s' - tjek koden" % profilkode)
+
         hfeats = []
-        for f in pkt_feats:
+        for f, p in valgte:
             P = xy(f)
-            bedst = None
-            for p in profiler:
-                q, afst, st = geo.naermeste_paa_polylinje(P, [p["A"], p["B"]])
-                if bedst is None or afst < bedst[1]:
-                    bedst = (q, afst, st, p)
-            q, afst, st, p = bedst
+            q, afst, st = geo.naermeste_paa_polylinje(P, [p["A"], p["B"]])
             nf = QgsFeature(hec_lag.fields())
             attrs = list(f.attributes())
             ekstra = [p["nr"], _txt(p["river"]), _txt(p["reach"]), round(p["rs"], 3),
